@@ -22,6 +22,7 @@ Other things to try:
 
 ```bash
 python run.py --model forest
+python run.py --horizon 21     # predict a month ahead instead of a day
 python run.py --cost-bps 0
 python run.py --source yahoo --tickers AAPL MSFT --start 2015-01-01
 python -m pytest
@@ -37,17 +38,35 @@ python -m pytest
 | `mltrading/backtest.py` | Simulates trading, including costs, against buy-and-hold |
 
 A prediction made at one day's close is traded at the next day's open and held until
-the open after that, so the model never uses prices it could not have known.
+the open after that. With `--horizon 21`, each day's signal instead moves 1/21 of the
+money, which is held for 21 trading days. Either way, the model never uses prices it
+could not have known.
 
 ## Result so far
 
-Neither model beats buy-and-hold on the sample data. Treat these as the baseline to improve on.
+No version has beaten buy-and-hold on total return. Treat these as the baseline to improve on.
+AUC measures prediction skill: 0.5 is none, 1 is perfect. All returns are after costs.
 
-| May 2015 to Feb 2018, after costs | Total return | Sharpe ratio | Worst drop |
-| --- | --- | --- | --- |
-| Logistic regression | 11.5% | 0.40 | -13.3% |
-| Random forest | 11.6% | 0.40 | -12.4% |
-| Buy and hold | 17.8% | 0.53 | -16.0% |
+Sample data, May 2015 to Feb 2018 (buy and hold: 17.8%, Sharpe 0.52, worst drop -16.0%):
+
+| Model | Horizon | Total return | Sharpe | Worst drop | AUC |
+| --- | --- | --- | --- | --- | --- |
+| Logistic | 1 day | 11.5% | 0.40 | -13.3% | 0.494 |
+| Forest | 1 day | 11.6% | 0.39 | -12.4% | 0.504 |
+| Logistic | 21 days | 13.4% | 0.45 | -14.8% | 0.481 |
+| Forest | 21 days | 10.8% | 0.38 | -14.8% | 0.482 |
+
+Yahoo data, Mar 2017 to Dec 2026 (buy and hold: 351%, Sharpe 1.03, worst drop -31.9%):
+
+| Model | Horizon | Total return | Sharpe | Worst drop | AUC |
+| --- | --- | --- | --- | --- | --- |
+| Logistic | 1 day | 266% | 1.04 | -24.6% | 0.504 |
+| Forest | 1 day | 312% | 1.11 | -25.1% | 0.505 |
+| Logistic | 21 days | 339% | 1.03 | -31.9% | 0.452 |
+| Forest | 21 days | 316% | 1.00 | -31.3% | 0.455 |
+
+The monthly models come close to buy-and-hold on Yahoo data because they are invested 98-99%
+of the time, not because they predict well.
 
 ## Limits
 
@@ -55,5 +74,7 @@ Neither model beats buy-and-hold on the sample data. Treat these as the baseline
 - The ten default stocks are large companies picked by hand, which can flatter results.
 - Costs are a flat 0.05% per trade. Taxes and the small trades that keep holdings equal
   are ignored, and cash earns nothing.
+- Yahoo's prices differ very slightly between downloads, which can move the daily forest's
+  total return by several percentage points.
 - Trying many ideas on the same dates will eventually produce a good result by luck.
   Keep some recent data aside for a final check.

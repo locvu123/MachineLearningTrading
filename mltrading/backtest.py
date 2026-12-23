@@ -5,15 +5,20 @@ import pandas as pd
 TRADING_DAYS = 252
 
 
-def run_backtest(predictions: pd.DataFrame, threshold: float = 0.5, cost_bps: float = 5.0):
+def run_backtest(
+    predictions: pd.DataFrame, threshold: float = 0.5, cost_bps: float = 5.0, horizon: int = 1
+):
     """Give each stock an equal share of capital: invested if prob_up > threshold, else cash.
+
+    With a longer horizon, 1/horizon of each share follows each day's signal and is held for
+    `horizon` days, so the result doesn't depend on which day of the month we trade.
 
     `cost_bps` is charged on the value of every buy and sell (5 bps = 0.05%).
     Returns daily returns for the strategy and for always holding every stock.
     The small trades that keep the shares equal are not charged, for either one.
     """
     prob = predictions.pivot(index="date", columns="ticker", values="prob_up")
-    returns = predictions.pivot(index="date", columns="ticker", values="future_return")
+    returns = predictions.pivot(index="date", columns="ticker", values="next_return")
     if returns.isna().any().any():
         raise ValueError("Every ticker needs a price on every date")
 
@@ -22,7 +27,7 @@ def run_backtest(predictions: pd.DataFrame, threshold: float = 0.5, cost_bps: fl
         trades.iloc[0] = positions.iloc[0]
         return (positions * returns - trades * cost_bps / 10_000).mean(axis=1)
 
-    positions = (prob > threshold).astype(float)
+    positions = (prob > threshold).astype(float).rolling(horizon, min_periods=1).mean()
     result = pd.DataFrame({"strategy": daily(positions), "buy_and_hold": daily(positions * 0 + 1)})
     return result, positions
 

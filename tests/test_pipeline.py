@@ -4,7 +4,7 @@ import pytest
 
 from mltrading.backtest import metrics, run_backtest
 from mltrading.data import clean, parse_yahoo
-from mltrading.features import FEATURES, build_dataset
+from mltrading.features import FEATURES, build_dataset, went_up
 from mltrading.model import predict_walk_forward, walk_forward_splits
 
 
@@ -30,23 +30,37 @@ def test_features_ignore_future_prices():
     pd.testing.assert_frame_equal(before, after)
 
 
-def test_future_return_runs_from_next_open_to_the_one_after():
+@pytest.mark.parametrize("horizon", [1, 21])
+def test_returns_start_at_the_next_open(horizon):
     prices = fake_prices(tickers=("A",))
-    row = build_dataset(prices).iloc[0]
+    row = build_dataset(prices, horizon).iloc[0]
     i = prices.index[prices["date"] == row["date"]][0]
-    assert row["future_return"] == pytest.approx(prices["open"][i + 2] / prices["open"][i + 1] - 1)
+    opens = prices["open"]
+    assert row["next_return"] == pytest.approx(opens[i + 2] / opens[i + 1] - 1)
+    assert row["future_return"] == pytest.approx(opens[i + 1 + horizon] / opens[i + 1] - 1)
 
 
-def test_training_labels_are_known_before_first_prediction():
+def test_rounding_noise_is_not_a_gain():
+    assert went_up(pd.Series([-0.01, 0, 1e-7, 0.0001])).tolist() == [False, False, False, True]
+
+
+def test_every_horizon_covers_the_same_dates():
+    prices = fake_prices()
+    assert build_dataset(prices, 1)["date"].equals(build_dataset(prices, 21)["date"])
+
+
+@pytest.mark.parametrize("horizon", [1, 21])
+def test_training_labels_are_known_before_first_prediction(horizon):
     dates = list(range(100))
     tested = []
-    for train, test in walk_forward_splits(dates, 50, 20):
-        assert train[-1] + 2 == test[0]
+    for train, test in walk_forward_splits(dates, 50, 20, horizon):
+        assert train[-1] + 1 + horizon == test[0]
         tested += test
     assert tested == dates[50:]
 
 
-def test_predictions_ignore_later_prices():
+@pytest.mark.parametrize("horizon", [1, 21])
+def test_predictions_ignore_later_prices(horizon):
     prices = fake_prices()
     days = build_dataset(prices)["date"].unique()
     cutoff = days[120]  # first prediction date of a block
@@ -55,7 +69,8 @@ def test_predictions_ignore_later_prices():
     noise = np.random.default_rng(1).uniform(0.5, 2, later.sum())
     changed.loc[later, ["open", "high", "low", "close"]] = (
         changed.loc[later, ["open", "high", "low", "close"]].mul(noise, axis=0))
-    results = [predict_walk_forward(build_dataset(p), train_days=100, test_days=20)
+    results = [predict_walk_forward(
+        build_dataset(p, horizon), train_days=100, test_days=20, horizon=horizon)
                for p in (prices, changed)]
     a, b = (r.loc[r["date"] <= cutoff, "prob_up"] for r in results)
     assert len(a) == 42
@@ -65,11 +80,21 @@ def test_predictions_ignore_later_prices():
 def test_backtest_charges_each_trade():
     predictions = pd.DataFrame({
         "date": pd.bdate_range("2020-01-01", periods=3), "ticker": "A",
-        "prob_up": [0.9, 0.9, 0.1], "future_return": [0.01, 0.02, 0.03],
+        "prob_up": [0.9, 0.9, 0.1], "next_return": [0.01, 0.02, 0.03],
     })
     daily, _ = run_backtest(predictions, cost_bps=10)
     np.testing.assert_allclose(daily["strategy"], [0.009, 0.02, -0.001])
     np.testing.assert_allclose(daily["buy_and_hold"], [0.009, 0.02, 0.03])
+
+
+def test_long_horizon_spreads_trades_over_days():
+    predictions = pd.DataFrame({
+        "date": pd.bdate_range("2020-01-01", periods=4), "ticker": "A",
+        "prob_up": [0.9, 0.1, 0.1, 0.9], "next_return": [0.01] * 4,
+    })
+    daily, positions = run_backtest(predictions, cost_bps=10, horizon=2)
+    assert positions["A"].tolist() == [1, 0.5, 0, 0.5]
+    np.testing.assert_allclose(daily["strategy"], [0.009, 0.0045, -0.0005, 0.0045])
 
 
 def test_drawdown_counts_a_loss_on_the_first_day():
