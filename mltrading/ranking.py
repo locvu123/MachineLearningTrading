@@ -5,11 +5,18 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.linear_model import Ridge
 
 from .features import FEATURES, build_dataset
+from .fundamentals import FINANCIAL_FEATURES
 from .model import walk_forward_splits
 
 HORIZON = 21
 RANK_FEATURES = [*FEATURES, "momentum_12_1"]
-MODELS = ["ridge", "boosting", "momentum"]
+# Simple rules with nothing to learn: the average rank of these features.
+RULES = {
+    "momentum": ["momentum_12_1"],
+    "cheap_profitable": ["earnings_yield", "cash_yield", "profitability"],
+}
+PRICE_MODELS = ["ridge", "boosting", "momentum"]
+FINANCIAL_MODELS = ["ridge_financials", "boosting_financials", "cheap_profitable"]
 
 # The 100 S&P 500 stocks with the most dollars traded from Feb 2013 to Dec 2014, before any
 # test date, using today's symbols. Skipped: stocks no longer on Yahoo (CELG, CBS, AGN, APC,
@@ -24,8 +31,14 @@ REGN ABT HON AMAT DG LMT ACN YUM EXC NEM COF COST
 """.split()
 
 
-def build_ranking_dataset(prices: pd.DataFrame, horizon: int = HORIZON) -> pd.DataFrame:
-    """Replace features and future returns by each stock's rank that day, from -0.5 to 0.5."""
+def build_ranking_dataset(
+    prices: pd.DataFrame, horizon: int = HORIZON, financials: pd.DataFrame | None = None
+) -> pd.DataFrame:
+    """Replace features and future returns by each stock's rank that day, from -0.5 to 0.5.
+
+    `financials` has one row per date and ticker with FINANCIAL_FEATURES. A missing figure
+    counts as average.
+    """
     data = build_dataset(prices, horizon)
     # Return over the past year, leaving out the latest month.
     close = prices.pivot(index="date", columns="ticker", values="close")
@@ -33,12 +46,20 @@ def build_ranking_dataset(prices: pd.DataFrame, horizon: int = HORIZON) -> pd.Da
     data = data.join(momentum, on=["date", "ticker"]).dropna(subset=["momentum_12_1"])
     by_date = data.groupby("date")
     data[RANK_FEATURES] = by_date[RANK_FEATURES].rank(pct=True) - 0.5
+    if financials is not None:
+        data = data.merge(
+            financials[["date", "ticker", *FINANCIAL_FEATURES]], on=["date", "ticker"],
+            how="left", validate="one_to_one")
+        by_date = data.groupby("date")
+        # Centred on the middle rank, whatever number of companies reported the figure.
+        ranks = by_date[FINANCIAL_FEATURES].rank(pct=True) - 0.5
+        data[FINANCIAL_FEATURES] = ranks.fillna(0)
     data["target"] = by_date["future_return"].rank(pct=True) - 0.5
     return data.reset_index(drop=True)
 
 
 def _make_model(name: str):
-    if name == "ridge":
+    if name.startswith("ridge"):
         return Ridge(alpha=1.0)
     return HistGradientBoostingRegressor(
         max_iter=100, max_depth=3, learning_rate=0.05, min_samples_leaf=500, random_state=0
@@ -49,19 +70,20 @@ def predict_ranking(
     data: pd.DataFrame, model: str, test_start: str, test_days: int = 63, horizon: int = HORIZON
 ) -> pd.DataFrame:
     """Add an out-of-sample `score` to every row from `test_start`; higher is better."""
-    if model not in MODELS:
+    if model not in [*PRICE_MODELS, *FINANCIAL_MODELS]:
         raise ValueError(f"Unknown model: {model}")
-    if model == "momentum":  # a simple rule with nothing to learn
+    if model in RULES:
         test = data[data["date"] >= test_start]
-        return test.assign(score=test["momentum_12_1"]).reset_index(drop=True)
+        return test.assign(score=test[RULES[model]].mean(axis=1)).reset_index(drop=True)
+    features = RANK_FEATURES + (FINANCIAL_FEATURES if model in FINANCIAL_MODELS else [])
     dates = data["date"].unique()
     train_days = int((dates < pd.Timestamp(test_start)).sum())
     parts = []
     for train_dates, test_dates in walk_forward_splits(dates, train_days, test_days, horizon):
         train = data[data["date"].isin(train_dates)].dropna(subset=["target"])
         test = data[data["date"].isin(test_dates)]
-        fitted = _make_model(model).fit(train[RANK_FEATURES], train["target"])
-        parts.append(test.assign(score=fitted.predict(test[RANK_FEATURES])))
+        fitted = _make_model(model).fit(train[features], train["target"])
+        parts.append(test.assign(score=fitted.predict(test[features])))
     return pd.concat(parts, ignore_index=True)
 
 

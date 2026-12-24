@@ -11,8 +11,9 @@ import pandas as pd
 
 from mltrading.backtest import TRADING_DAYS, metrics
 from mltrading.data import load_yahoo
+from mltrading.fundamentals import add_financials, download_financials, download_splits
 from mltrading.ranking import (
-    MODELS, UNIVERSE, backtest_ranking, bootstrap_range, build_ranking_dataset,
+    FINANCIAL_MODELS, PRICE_MODELS, UNIVERSE, backtest_ranking, bootstrap_range, build_ranking_dataset,
     predict_ranking, rank_correlation,
 )
 
@@ -20,19 +21,32 @@ DATA = Path(__file__).parent / "data"
 FINAL_START = "2024-01-01"
 
 
-def load_prices(end: str) -> pd.DataFrame:
+def saved(name: str, dates: list[str], download) -> pd.DataFrame:
     """Download once, then reuse the saved copy so that results can be repeated."""
-    path = DATA / f"ranking_{end}.csv.gz"
+    path = DATA / f"{name}.csv.gz"
     if not path.exists():
+        print(f"Downloading {name}...")
         DATA.mkdir(exist_ok=True)
-        load_yahoo(UNIVERSE, "2010-01-01", end).to_csv(path, index=False)
-    return pd.read_csv(path, parse_dates=["date"])
+        download().to_csv(path, index=False)
+    return pd.read_csv(path, parse_dates=dates)
+
+
+def load_data(end: str, financials: bool) -> pd.DataFrame:
+    prices = saved(f"prices_{end}", ["date"], lambda: load_yahoo(UNIVERSE, "2010-01-01", end))
+    if not financials:
+        return build_ranking_dataset(prices)
+    filings = saved(f"financials_{end}", ["end", "filed"], download_financials)
+    splits = saved(f"splits_{end}", ["date"], lambda: download_splits(UNIVERSE))
+    return build_ranking_dataset(prices, financials=add_financials(prices, filings, splits))
 
 
 def main():
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--model", choices=MODELS, help="Default: all of them")
+    p.add_argument("--model", choices=[*PRICE_MODELS, *FINANCIAL_MODELS],
+                   help="Default: all that use only prices")
+    p.add_argument("--financials", action="store_true",
+                   help="Test all models that use company financials")
     p.add_argument("--top", type=float, default=0.2, help="Share of stocks to hold")
     p.add_argument("--cost-bps", type=float, default=5.0, help="Cost per trade; 5 = 0.05%%")
     p.add_argument("--final-check", action="store_true",
@@ -42,9 +56,11 @@ def main():
         p.error("--final-check needs one --model")
 
     end = date.today().isoformat() if args.final_check else FINAL_START
-    data = build_ranking_dataset(load_prices(end))
+    models = [args.model] if args.model else (
+        FINANCIAL_MODELS if args.financials else PRICE_MODELS)
+    data = load_data(end, any(m in FINANCIAL_MODELS for m in models))
     rows, by_year = {}, {}
-    for model in [args.model] if args.model else MODELS:
+    for model in models:
         predictions = predict_ranking(
             data, model, FINAL_START if args.final_check else "2015-01-01")
         daily, weights = backtest_ranking(predictions, args.top, args.cost_bps)

@@ -26,6 +26,7 @@ python run.py --horizon 21     # predict a month ahead instead of a day
 python run.py --cost-bps 0
 python run.py --source yahoo --tickers AAPL MSFT --start 2015-01-01
 python rank.py                 # rank 100 stocks (takes a minute or two)
+python rank.py --financials    # the same with company financials (first run: about 5 minutes)
 python -m pytest
 ```
 
@@ -37,6 +38,7 @@ python -m pytest
 | `mltrading/features.py` | Builds recent return, volatility, trend and volume features |
 | `mltrading/model.py` | Trains on the past, predicts the next 63 trading days, then repeats |
 | `mltrading/backtest.py` | Simulates trading, including costs, against buy-and-hold |
+| `mltrading/fundamentals.py` | Loads company financials from SEC filings |
 | `mltrading/ranking.py` | Ranks 100 stocks against each other and holds the best 20% |
 
 A prediction made at one day's close is traded at the next day's open and held until
@@ -85,7 +87,20 @@ Jan 2015 to Dec 2023, after costs:
 | Gradient boosting | 9.8% | 0.60 | -3.0% (-6.7% to +0.8%) | -0.022 |
 | Momentum | 12.4% | 0.67 | -0.1% (-6.0% to +6.3%) | -0.009 |
 
-None of them picks better stocks than chance (a rank correlation of 0).
+With company financials added (profit, sales, cash flow and net worth compared with the
+company's market value, plus profitability, sales growth, asset growth and debt):
+
+| Method | Return per year | Sharpe | Extra per year vs all 100 (95% range) | Rank correlation |
+| --- | --- | --- | --- | --- |
+| Ridge regression | 9.2% | 0.56 | -3.4% (-7.3% to +0.6%) | -0.010 |
+| Gradient boosting | 12.3% | 0.70 | -0.5% (-4.5% to +3.7%) | 0.006 |
+| Cheap and profitable | 9.5% | 0.53 | -2.4% (-6.6% to +1.8%) | -0.004 |
+
+"Cheap and profitable" is a simple rule with no learning. None of the six methods picks better
+stocks than chance (a rank correlation of 0).
+
+Figures from SEC filings are used only from the day after they were filed, and as first
+reported. Filings with obvious unit mistakes are corrected or dropped.
 
 **Data from 2024 on has not been used for ranking.** Keep it that way until one method has a
 95% range entirely above zero on 2015-2023. Then run `python rank.py --model NAME --final-check`
@@ -93,6 +108,8 @@ once.
 
 ## Limits
 
+- Berkshire Hathaway and Visa have no usable share count, and some companies lack sales figures
+  for some years. Missing figures count as average.
 - The 100 stocks were chosen by 2013-2014 trading, but only from companies that were in the
   S&P 500 file and are still on Yahoo. Companies that were bought or failed are missing, which
   probably flatters every return, including the comparison.

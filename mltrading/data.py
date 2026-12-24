@@ -12,7 +12,8 @@ COLUMNS = ["date", "ticker", *PRICES, "volume"]
 
 def clean(df: pd.DataFrame) -> pd.DataFrame:
     """Drop incomplete rows and sort; reject duplicates and non-positive prices."""
-    df = df[COLUMNS].dropna().sort_values(["ticker", "date"]).reset_index(drop=True)
+    columns = COLUMNS + [c for c in ["split_close"] if c in df]
+    df = df[columns].dropna().sort_values(["ticker", "date"]).reset_index(drop=True)
     if df.duplicated(["ticker", "date"]).any():
         raise ValueError("Duplicate rows for the same ticker and date")
     if (df[PRICES] <= 0).any().any():
@@ -43,6 +44,7 @@ def parse_yahoo(ticker: str, payload: dict) -> pd.DataFrame:
     stamps = pd.to_datetime(result["timestamp"], unit="s", utc=True)
     df["date"] = stamps.tz_convert(zone).tz_localize(None).normalize()
     df["ticker"] = ticker
+    df["split_close"] = df["close"]  # adjusted for splits but not dividends
     adjusted = pd.Series(result["indicators"]["adjclose"][0]["adjclose"], dtype=float)
     df[PRICES] = df[PRICES].mul(adjusted / df["close"], axis=0)
     return df
